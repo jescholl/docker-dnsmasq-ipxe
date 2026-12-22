@@ -24,6 +24,9 @@ jobs:
       # This is used to complete the identity challenge
       # with sigstore/fulcio when running outside of PRs.
       id-token: write
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      digest: ${{ steps.build-and-push.outputs.digest }}
 
     steps:
       - name: Checkout repository
@@ -66,3 +69,32 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  # Renovate reads an update's changelog from the GitHub release whose tag
+  # matches the image tag. Only scheduled builds push a date tag.
+  release:
+    if: github.event_name == 'schedule'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      # Most monthly rebuilds have no commits, only newer packages, so the
+      # notes list the versions found in the image as well as the merged PRs.
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          IMAGE: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ needs.build.outputs.digest }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          docker run --rm --entrypoint sh "$IMAGE" -c '
+            echo "Contents of this image:"
+            echo
+            echo "- Alpine $(cat /etc/alpine-release)"
+            echo "- $(apk list -I dnsmasq 2>/dev/null | cut -d" " -f1)"
+            echo "- iPXE $(strings /var/lib/tftpboot/ipxe.efi | grep -m1 -oE "[0-9]+\.[0-9]+\.[0-9]+\+? \(g[0-9a-f]+\)")"
+          ' > notes.md
+          cat notes.md
+          gh release create "$VERSION" --target "$GITHUB_SHA" --title "$VERSION" \
+            --notes-file notes.md --generate-notes
